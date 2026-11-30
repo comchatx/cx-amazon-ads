@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.11
+
+- The door says which calls answer the `advertiserAccountId` and the `managerAccountId` a v1 report names.
+
 ## 0.1.10
 
 - The tile's mark on the Plugins page is the signed drawing.
