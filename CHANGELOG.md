@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12
+
+- `package.json` no longer states `aspects` for its source, a key nothing reads.
+
 ## 0.1.11
 
 - The door says which calls answer the `advertiserAccountId` and the `managerAccountId` a v1 report names.
