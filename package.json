@@ -1,6 +1,6 @@
 {
   "name": "@comchatx/cx-amazon-ads",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Pauses keywords that don't sell, and tunes budgets and bids.",
   "license": "MIT",
   "author": "ComChatX",
@@ -63,16 +63,6 @@
         "zh": "找出只花钱不出单的关键词"
       }
     },
-    "builds": [
-      {
-        "on": "cx-amazon-seller",
-        "need": "optional",
-        "why": {
-          "en": "Tells cx from the start that you sell on Amazon.",
-          "zh": "用于让 cx 从第一条消息起就知道你在亚马逊开店。"
-        }
-      }
-    ],
     "source": {
       "name": "amazon-ads",
       "help": "https://advertising.amazon.com/API/docs/en-us/guides/account-management/authorization/authorization-grants",

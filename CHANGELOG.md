@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.13
+
+- `comchatx.builds` no longer lists `cx-amazon-seller`: nothing in the package uses it.
+
 ## 0.1.12
 
 - `package.json` no longer states `aspects` for its source, a key nothing reads.
