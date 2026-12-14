@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14
+
+- The READMEs call what the plugin connects an ad account (广告账号): the first sentence, the heading and the line under it.
+
 ## 0.1.13
 
 - `comchatx.builds` no longer lists `cx-amazon-seller`: nothing in the package uses it.
