@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- `extensions/changes.ts` tells cx-sources what a change of an ad looks like in Sponsored Products, Brands and Display and in Ads API v1: bids, daily budgets and states, what is made and what is archived, and any other setting as one line without its values. What the call did not say, the shop, the names and the values before, is asked of Amazon after it.
+- The board gets a tab, 「cx 的更改」 (Changes by cx), which cx-sources draws; the package needs cx-board for it.
+
 ## 0.1.14
 
 - The READMEs call what the plugin connects an ad account (广告账号): the first sentence, the heading and the line under it.
