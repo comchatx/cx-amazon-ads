@@ -27,6 +27,7 @@ const of = (value: unknown, ...keys: readonly string[]): unknown => keys.reduce<
 const text = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 const amount = (value: unknown): number | undefined => { const n = typeof value === "string" && value !== "" ? Number(value) : value; return typeof n === "number" && Number.isFinite(n) ? n : undefined; };
 const idOf = (value: unknown): string | undefined => (typeof value === "number" ? String(value) : text(value));
+const pairs = (value: unknown): readonly (readonly [string, string])[] => (Array.isArray(value) ? value as readonly (readonly [string, string])[] : []);
 /** Every string under a value, at the keys that match. */
 const words = (value: unknown, keys: RegExp, key = ""): string[] => (typeof value === "string" ? (keys.test(key) && value !== "" ? [value] : [])
   : Array.isArray(value) ? value.flatMap((one) => words(one, keys, key)) : object(value) ? Object.entries(value).flatMap(([name, one]) => words(one, keys, name)) : []);
@@ -62,6 +63,19 @@ function actOf(record: Json): Act | undefined {
   }
   return method !== "POST" || OTHERS.test(path) ? { family, noun, verb: "other" } : undefined;
 }
+
+/** What a read listed: its family and the kind of thing, for a reply that came whole. */
+function listOf(record: Json): Pick<Act, "family" | "noun"> | undefined {
+  const status = record["http_status"], path = text(record["path"]) ?? "";
+  if (typeof status !== "number" || status >= 300) return undefined;
+  const one = record["method"] === "POST" ? /^\/(?:(adsApi\/v1)\/query\/(\w+)|(sp|sb\/v4|sb)\/(\w+)\/list)$/.exec(path) : record["method"] === "GET" ? /^\/(?:()()|(sb|sd)\/(\w+)(?:\/(?:extended\/)?\d+|\/extended)?)$/.exec(path) : null;
+  const noun = one?.[2] || one?.[4];
+  return noun === undefined || !(noun in NOUNS) ? undefined : { family: one![1] ? "v1" : one![3] === "sb/v4" ? "sb4" : (one![3] as Family), noun };
+}
+const scopeOf = (record: Json): string | undefined => pairs(record["account"]).find(([name]) => /scope$/i.test(name))?.[1];
+/** Whether two calls are of one kind of thing in one ad account: a number alone does not say which thing it is, as each names its campaign's too. */
+const isSame = (a: Pick<Act, "family" | "noun"> | undefined, b: Act, one: Json, other: Json): boolean =>
+  a !== undefined && a.family === b.family && a.noun === b.noun && scopeOf(one) !== undefined && scopeOf(one) === scopeOf(other) && one["origin"] === other["origin"];
 
 /** What a body names, one by one: its list, the numbers of a filter, or itself. */
 function itemsOf(body: unknown, key: string): readonly Json[] {
@@ -119,7 +133,7 @@ function* thingsIn(reply: unknown, key: string): Generator<readonly [string, Jso
 type Outcome = { readonly how?: "sent" | "refused"; readonly why?: string; readonly item: Json };
 const saying = (value: unknown): string | undefined => words(value, /^(?:message|details|description)$/)[0];
 
-/** What became of the `n`th thing sent: there at once where the answer says so, and `sent` where no answer tells. */
+/** What became of the `n`th thing sent: there at once where the answer says so, refused where it says so, and `sent` where it says neither. */
 function outcomeOf(reply: unknown, status: unknown, n: number): Outcome {
   if (typeof status !== "number" || status >= 500) return { how: "sent", item: {} };
   if (status >= 400) return defined({ how: "refused" as const, why: saying(reply), item: {} });
@@ -127,16 +141,20 @@ function outcomeOf(reply: unknown, status: unknown, n: number): Outcome {
   const answer = object(reply) ? [reply, ...Object.values(reply).filter(object)].find((one) => Object.keys(one).some((key) => /success|error/i.test(key))) : undefined;
   if (answer !== undefined) {
     const here = (part: RegExp): Json | undefined => Object.entries(answer).filter(([key]) => part.test(key)).flatMap(([, all]) => list(all)).find((one) => Object.entries(one).some(([key, value]) => /index$/i.test(key) && value === n));
-    const done = here(/success/i), failed = here(/error/i);
+    const done = here(/^(?!partial).*success/i), failed = here(/error/i), partly = here(/^partial/i);
     if (done !== undefined) return { item: { ...done, ...Object.values(done).find(object) } };
+    // Of a thing taken in part the answer does not say which part: what it lists afterwards does.
+    if (partly !== undefined) return { how: "sent", item: { ...Object.values(partly).find(object) } };
     return failed === undefined ? { how: "sent", item: {} } : defined({ how: "refused" as const, why: saying(failed), item: {} });
   }
   // Brands' older keywords, Display and the rules answer in the order sent.
-  const inOrder = Array.isArray(reply) ? reply : of(reply, "responses"), one = Array.isArray(inOrder) ? list(inOrder)[n] : object(reply) ? reply : undefined;
-  if (one === undefined) return { how: "sent", item: {} };
-  // Amazon names no word of a rule's success, only that a failed one says why.
-  const code = text(one["code"]), isRefused = list(one["errors"]).length > 0 || (code !== undefined && !/^(?:SUCCESS|OK|2\d\d)$/i.test(code) && saying(one) !== undefined);
-  return isRefused ? defined({ how: "refused" as const, why: saying(one["errors"]) ?? saying(one), item: {} }) : { item: one };
+  const inOrder = Array.isArray(reply) ? reply : of(reply, "responses"), one: unknown = Array.isArray(inOrder) ? inOrder[n] : reply;
+  if (!object(one)) return { how: "sent", item: {} };
+  const code = text(one["code"]), why = saying(one["errors"]) ?? saying(one), refused = defined({ how: "refused" as const, why, item: {} });
+  if (list(one["errors"]).length > 0) return refused;
+  if (code !== undefined && /^(?:SUCCESS|OK|2\d\d)$/i.test(code)) return { item: one };
+  // Of a rule Amazon names no word of success, only that one that failed says why; elsewhere every other code is a failure's.
+  return code === undefined || (!Array.isArray(reply) && Array.isArray(inOrder) && why === undefined) ? { how: "sent", item: {} } : refused;
 }
 
 export function read({ record, reply }: Receipt, tools: Tools): readonly Row[] {
@@ -151,12 +169,14 @@ export function read({ record, reply }: Receipt, tools: Tools): readonly Row[] {
   const wanted = new Set(sent.map((item) => idOf(item[key]))), known = new Map<string, { at: string; item: Json }>();
   for (const one of tools.recent(at)) {
     if (act.verb === "make" || [...wanted].every((id) => id === undefined || known.has(id))) break;
+    if (!isSame(listOf(one.record), act, one.record, record)) continue;
     for (const [id, item] of thingsIn(one.reply(), key)) if (wanted.has(id) && !known.has(id) && (Object.keys(valuesOf(item)).length > 0)) known.set(id, { at: one.record["fetched_at"] as string, item });
   }
   const past = tools.past;
+  const isLine = (line: Line): boolean => { const made = tools.record(line); return isSame(actOf(made), act, made, record); };
   return sent.flatMap((item, n): Row[] => {
     const { item: made, ...outcome } = outcomeOf(answer, status, n), id = idOf(item[key]) ?? idOf(made[key]), seen = id === undefined ? undefined : known.get(id);
-    const older = past.filter((line) => id !== undefined && line.on.id === id), called = older.find((line) => line.on.name !== undefined)?.on;
+    const older = past.filter((line) => id !== undefined && line.on.id === id && isLine(line)), called = older.find((line) => line.on.name !== undefined)?.on;
     // The oldest knowledge first, each newer one over it: what cx had read, what the answer holds, what was sent.
     const on = { ...called, ...defined({ id }), ...onOf(type, { ...seen?.item, ...made, ...item }) };
     const values = act.verb === "archive" ? { state: "archived" } : valuesOf(item);
@@ -196,7 +216,6 @@ const isUnread = (line: Line): boolean => VALUES.includes(line.kind) && line.on.
 /** What is not known of a change yet: whether it is in force, whose it is, what it is called, or what it was. */
 export const open = (lines: readonly Line[]): readonly Line[] => lines.filter((line) => line.how === "sent" || line.store === undefined || isUnnamed(line) || isUnread(line));
 
-const pairs = (value: unknown): readonly (readonly [string, string])[] => (Array.isArray(value) ? value as readonly (readonly [string, string])[] : []);
 const MEDIA: Readonly<Record<string, string>> = {
   "sp campaigns": "spCampaign.v3", "sp adGroups": "spAdGroup.v3", "sp productAds": "spProductAd.v3", "sp keywords": "spKeyword.v3", "sp targets": "spTargetingClause.v3", "sp negativeKeywords": "spNegativeKeyword.v3",
   "sp negativeTargets": "spNegativeTargetingClause.v3", "sp campaignNegativeKeywords": "spCampaignNegativeKeyword.v3", "sp campaignNegativeTargets": "spCampaignNegativeTargetingClause.v3",
@@ -247,7 +266,7 @@ async function historyOf(call: Call, lines: readonly Line[]): Promise<ReadonlyMa
         const events = list(of(reply, "events"));
         for (const line of some) {
           const near = (event: Json): number => Math.abs((amount(event["timestamp"]) ?? 0) - Date.parse(line.at));
-          const event = events.filter((one) => idOf(one["entityId"]) === line.on.id && CHANGED[line.kind]!.includes(String(one["changeType"])) && plain(line.kind, one["newValue"]) === line.to && near(one) <= 5 * MINUTE)
+          const event = events.filter((one) => idOf(one["entityId"]) === line.on.id && one["entityType"] === type && CHANGED[line.kind]!.includes(String(one["changeType"])) && plain(line.kind, one["newValue"]) === line.to && near(one) <= 5 * MINUTE)
             .sort((a, b) => near(a) - near(b))[0];
           if (event !== undefined) found.set(line, event);
         }

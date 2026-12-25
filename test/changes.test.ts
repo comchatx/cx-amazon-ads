@@ -7,7 +7,12 @@ const receipt = (method: string, path: string, body: unknown, reply?: unknown, s
   record: { origin: ORIGIN, method, path, query: [], account: ACCOUNT, fetched_at: at, http_status: status, body: body === undefined ? null : { text: JSON.stringify(body) } }, reply: () => reply,
 });
 const tools = (over: Partial<Tools> = {}): Tools => ({ cx: async () => undefined, recent: () => [], record: () => ({}), past: [], ...over });
-const seen = (reply: unknown, at = BEFORE): Partial<Tools> => ({ recent: () => [receipt("POST", "/sp/x/list", undefined, reply, 200, at)] });
+/** What cx had read of the same kind of thing as a change at `path` changes. */
+const seen = (reply: unknown, at = BEFORE, path = "/sp/keywords", more: object = {}): Partial<Tools> => {
+  const [, family, noun] = /^\/(sp|sb\/v4|sb|sd)\/(\w+)/.exec(path)!, isGet = family === "sd" || (family === "sb" && noun === "keywords");
+  const { record } = receipt(isGet ? "GET" : "POST", `/${family}/${noun}${isGet ? "" : "/list"}`, undefined, reply, 200, at);
+  return { recent: () => [{ record: { ...record, ...more }, reply: () => reply }] };
+};
 const line = (over: Partial<Line>): Line => ({ kind: "bid", on: { type: "keyword", id: "11" }, to: 1.2, at: AT, receipt: "raw/amazon-ads/a", n: 0, ...over });
 const KEYWORD = { keywordId: "11", campaignId: "77", adGroupId: "88", keywordText: "blue kettle", matchType: "EXACT", state: "ENABLED", bid: 0.9 };
 const BLUE = { type: "keyword", id: "11", name: "blue kettle", match: "exact", campaignId: "77" };
@@ -36,7 +41,7 @@ it.each<[string, Receipt, unknown, object]>([
   ["v1, a campaign's budget", receipt("POST", "/adsApi/v1/update/campaigns", { campaigns: [{ campaignId: "77", budgets: [{ budgetType: "MONETARY", recurrenceTimePeriod: "DAILY", budgetValue: { monetaryBudgetValue: { monetaryBudget: { value: 25 } } } }] }] }, { success: [{ index: 0, campaign: { campaignId: "77", name: "KETTLE" } }] }),
     undefined, { kind: "budget", on: { type: "campaign", id: "77", name: "KETTLE" }, to: 25 }],
   ["v1, one archived", receipt("POST", "/adsApi/v1/delete/campaigns", { campaignIds: ["77"] }, { success: [{ index: 0, campaign: { campaignId: "77", name: "KETTLE" } }] }), undefined, { kind: "state", on: { type: "campaign", id: "77", name: "KETTLE" }, to: "archived" }],
-])("reads %s", (_what, one, before, row) => { expect(read(one, tools(before === undefined ? {} : seen(before)))).toEqual([row]); });
+])("reads %s", (_what, one, before, row) => { expect(read(one, tools(before === undefined ? {} : seen(before, BEFORE, one.record["path"] as string)))).toEqual([row]); });
 
 it("reads what is made, with what it starts at and the number the answer gives it", () => {
   const made = (path: string, body: unknown, reply: unknown) => read(receipt("POST", path, body, reply), tools())[0];
@@ -82,11 +87,11 @@ it("has one line without values for a setting the page has no words for, on its 
 
 it("makes no line of a value sent as it was, nor of a setting sent as it was read", () => {
   const whole = { campaignId: "77", name: "KETTLE", state: "ENABLED", dynamicBidding: { strategy: "MANUAL" }, budget: { budget: 60, budgetType: "DAILY" } }, done = { campaigns: { success: [{ index: 0, campaignId: "77" }] } };
-  expect(read(receipt("PUT", "/sp/campaigns", { campaigns: [{ ...whole, state: "PAUSED" }] }, done), tools(seen({ campaigns: [whole] })))).toEqual([{ kind: "state", on: { type: "campaign", id: "77", name: "KETTLE" }, from: "enabled", to: "paused" }]);
+  expect(read(receipt("PUT", "/sp/campaigns", { campaigns: [{ ...whole, state: "PAUSED" }] }, done), tools(seen({ campaigns: [whole] }, BEFORE, "/sp/campaigns")))).toEqual([{ kind: "state", on: { type: "campaign", id: "77", name: "KETTLE" }, from: "enabled", to: "paused" }]);
 });
 
 it("takes as the old value the last thing known within the hour, and none where that is not in force", () => {
-  const sent = receipt("PUT", "/sp/keywords", { keywords: [{ keywordId: "11", bid: 1.2 }] }, { keywords: { success: [{ index: 0, keywordId: "11" }] } }), from = (over: Partial<Tools>) => read(sent, tools(over))[0]?.from;
+  const sent = receipt("PUT", "/sp/keywords", { keywords: [{ keywordId: "11", bid: 1.2 }] }, { keywords: { success: [{ index: 0, keywordId: "11" }] } }), from = (over: Partial<Tools>) => read(sent, tools({ record: () => sent.record, ...over }))[0]?.from;
   const own = (at: string, more: Partial<Line> = {}): Partial<Tools> => ({ past: [line({ at, to: 1, ...more })] }), later = "2026-12-25T09:45:00.000Z";
   expect(from(own(BEFORE))).toBe(1);
   expect(from({ ...seen({ keywords: [KEYWORD] }), ...own(later) })).toBe(1);
@@ -95,8 +100,35 @@ it("takes as the old value the last thing known within the hour, and none where 
   expect(from({ ...seen({ keywords: [KEYWORD] }), ...own(later, { how: "sent" }) })).toBeUndefined();
   expect(from(own(LONG_AGO))).toBeUndefined();
   // Its name is as good after a day as after a minute.
-  expect(read(sent, tools(own(LONG_AGO, { on: { ...BLUE, type: "keyword", campaign: "KETTLE" } })))[0]?.on).toEqual({ ...BLUE, campaign: "KETTLE" });
+  expect(read(sent, tools({ record: () => sent.record, ...own(LONG_AGO, { on: { ...BLUE, type: "keyword", campaign: "KETTLE" } }) }))[0]?.on).toEqual({ ...BLUE, campaign: "KETTLE" });
 });
+
+it("takes no other thing's state for a campaign's, though it names the campaign, and no other ad account's reading", () => {
+  const sent = receipt("PUT", "/sp/campaigns", { campaigns: [{ campaignId: "3", state: "PAUSED" }] }, { campaigns: { success: [{ index: 0, campaignId: "3" }] } }), row = { kind: "state", on: { type: "campaign", id: "3" }, to: "paused" };
+  const paused = { campaignId: "3", state: "PAUSED" }, after = (over: Partial<Tools>) => read(sent, tools(over));
+  expect(after(seen({ keywords: [{ ...paused, keywordId: "4" }] }))).toEqual([row]);
+  expect(after(seen({ adGroups: [{ ...paused, adGroupId: "5" }] }, BEFORE, "/sp/adGroups"))).toEqual([row]);
+  expect(after(seen({ campaigns: [paused] }, BEFORE, "/sb/v4/campaigns"))).toEqual([row]);
+  for (const more of [{ account: [["Amazon-Advertising-API-Scope", "4200"]] }, { account: [] }, { origin: "https://advertising-api-eu.amazon.com" }, { http_status: 500 }]) expect(after(seen({ campaigns: [paused] }, BEFORE, "/sp/campaigns", more))).toEqual([row]);
+  // The same campaign, read as paused five minutes before: nothing changed.
+  expect(after(seen({ campaigns: [paused] }, BEFORE, "/sp/campaigns"))).toEqual([]);
+  // A line of the same number tells its value only where it was the same kind of thing in the same ad account.
+  const line3 = line({ kind: "state", on: { type: "campaign", id: "3", name: "KETTLE" }, to: "paused", at: BEFORE });
+  expect(after({ past: [line3], record: () => receipt("PUT", "/sp/keywords", undefined).record })).toEqual([row]);
+  expect(after({ past: [line3], record: () => ({ ...sent.record, account: [["Amazon-Advertising-API-Scope", "4200"]] }) })).toEqual([row]);
+  expect(after({ past: [line3], record: () => sent.record })).toEqual([]);
+});
+
+it.each<[string, string, unknown, unknown, object]>([
+  ["a code without words", "/sd/targets", [{ targetId: 22, bid: 1 }], [{ code: "INVALID_ARGUMENT" }], { how: "refused" }],
+  ["an entry that says nothing", "/sd/targets", [{ targetId: 22, bid: 1 }], [{}], { how: "sent" }],
+  ["fewer entries than were sent", "/sd/targets", [{ targetId: 22, bid: 1 }], [], { how: "sent" }],
+  ["an empty answer", "/sd/targets", [{ targetId: 22, bid: 1 }], {}, { how: "sent" }],
+  ["words alone", "/sd/targets", [{ targetId: 22, bid: 1 }], "done", { how: "sent" }],
+  ["neither list naming it", "/sp/keywords", { keywords: [{ keywordId: "11", bid: 1 }] }, { keywords: { success: [], error: [] } }, { how: "sent" }],
+  ["a thing taken in part", "/sp/keywords", { keywords: [{ keywordId: "11", bid: 1 }] }, { partialSuccess: [{ index: 0, errors: [{ message: "No." }] }] }, { how: "sent" }],
+  ["a rule's code without words", "/sp/budgetRules", { budgetRulesDetails: [{ ruleId: "r1" }] }, { responses: [{ code: "Whatever", ruleId: "r1" }] }, { how: "sent" }],
+])("takes no success from %s", (_what, path, body, reply, how) => { expect(read(receipt("PUT", path, body, reply), tools())[0]).toMatchObject(how); });
 
 // ---- What is asked afterwards ----
 
@@ -108,7 +140,7 @@ it("asks once for the shop, the names and the old values, by the numbers of the 
   const [one, two] = [line({}), line({ on: { type: "keyword", id: "12" }, n: 1, how: "sent" })];
   const cx = amazon({
     "/v2/profiles": PROFILE, "/sp/keywords/list": { keywords: [{ ...KEYWORD, bid: 1.2 }, { ...KEYWORD, keywordId: "12", keywordText: "red kettle", bid: 1.2 }] }, "/sp/campaigns/list": { campaigns: [{ campaignId: "77", name: "KETTLE" }] },
-    "/history": { events: [{ entityId: "11", changeType: "BID_AMOUNT", previousValue: "0.9", newValue: "1.2", timestamp: Date.parse(AT) + 1000 }, { entityId: "11", changeType: "BID_AMOUNT", previousValue: "0.1", newValue: "0.9", timestamp: Date.parse(AT) - 1000 }] },
+    "/history": { events: [{ entityId: "11", entityType: "KEYWORD", changeType: "BID_AMOUNT", previousValue: "0.9", newValue: "1.2", timestamp: Date.parse(AT) + 1000 }, { entityId: "11", entityType: "KEYWORD", changeType: "BID_AMOUNT", previousValue: "0.1", newValue: "0.9", timestamp: Date.parse(AT) - 1000 }] },
   });
   const found = await ask([one, two], tools({ cx, record: () => receipt("PUT", "/sp/keywords", undefined).record }));
   expect(found.get(one)).toEqual({ ...SHOP, on: { ...BLUE, campaign: "KETTLE" }, from: 0.9 });
@@ -127,7 +159,7 @@ it("asks each family at its own place, and Display's history nowhere", async () 
   };
   expect(await paths("PUT", "/sb/keywords", { type: "keyword", id: "11" }, { "/sb/keywords": [{ ...KEYWORD, keywordId: 11 }] })).toEqual(["/sb/keywords", "/history", "/sb/v4/campaigns/list"]);
   expect(await paths("PUT", "/sd/targets", { type: "target", id: "22" })).toEqual(["/sd/targets"]);
-  expect(await paths("PUT", "/sb/targets", { type: "target", id: "22" }, { "/history": { events: [{ entityId: "22", changeType: "BID_AMOUNT", newValue: "1.2", previousValue: "1", timestamp: Date.parse(AT), metadata: { targetingExpression: "asin=\"B0EXAMPLE1\"", campaignId: "77" } }] } })).toEqual(["/history", "/sb/v4/campaigns/list"]);
+  expect(await paths("PUT", "/sb/targets", { type: "target", id: "22" }, { "/history": { events: [{ entityId: "22", entityType: "PRODUCT_TARGETING", changeType: "BID_AMOUNT", newValue: "1.2", previousValue: "1", timestamp: Date.parse(AT), metadata: { targetingExpression: "asin=\"B0EXAMPLE1\"", campaignId: "77" } }] } })).toEqual(["/history", "/sb/v4/campaigns/list"]);
   // Ads API v1 lists one kind of ad at a time.
   expect(await paths("POST", "/adsApi/v1/update/targets", { type: "target", id: "11" }, { "/adsApi/v1/query/targets": { targets: [] } })).toEqual(["/adsApi/v1/query/targets", "/adsApi/v1/query/targets", "/adsApi/v1/query/targets", "/history"]);
 });
