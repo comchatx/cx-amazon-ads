@@ -1,6 +1,6 @@
 {
   "name": "@comchatx/cx-amazon-ads",
-  "version": "0.1.14",
+  "version": "0.2.0",
   "description": "Pauses keywords that don't sell, and tunes budgets and bids.",
   "license": "MIT",
   "author": "ComChatX",
@@ -20,11 +20,16 @@
     ],
     "prompts": [
       "./prompts"
+    ],
+    "extensions": [
+      "./extensions/changes.ts"
     ]
   },
   "files": [
     "skills",
     "prompts",
+    "extensions",
+    "page",
     "README.zh-CN.md"
   ],
   "scripts": {
@@ -32,6 +37,17 @@
     "test": "vitest run"
   },
   "comchatx": {
+    "builds": [
+      "@comchatx/cx-board"
+    ],
+    "board": {
+      "tab": "store-changes",
+      "page": "page/changes.html",
+      "name": {
+        "zh": "cx 的更改",
+        "en": "Changes by cx"
+      }
+    },
     "name": "Amazon Ads API",
     "nameZh": "亚马逊广告接口",
     "about": "暂停只花钱不出单的关键词，替你调整预算和竞价。",
